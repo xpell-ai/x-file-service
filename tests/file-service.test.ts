@@ -248,7 +248,7 @@ async function test_file_client_contract_and_registration() {
   assert.ok(FileClientModule._ops.upload);
   assert.equal(FileClientModule._skill._type, "client-module-api");
   assert.equal((FileClientModule._skill as any)._runtime._target, "client");
-  assert.deepEqual((FileClientModule._skill as any)._capabilities._accepted_mime_types, ["image/jpeg", "image/png", "image/webp", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
+  assert.deepEqual((FileClientModule._skill as any)._capabilities._accepted_mime_types, ["image/jpeg", "image/png", "image/webp", "video/mp4", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
   assert.deepEqual((FileClientModule._skill as any)._capabilities._accepted_image_mime_types, ["image/jpeg", "image/png", "image/webp"]);
   assert.deepEqual((FileClientModule._skill as any)._capabilities._scopes, ["temp", "app"]);
   assert.equal((FileClientModule._skill as any)._capabilities._server_dependency, "file-service");
@@ -570,7 +570,7 @@ async function test_contract_and_capabilities() {
 
     const capabilities = assertOk(await module._get_capabilities({ _module: "file-service", _op: "get-capabilities", _params: {} } as any));
     assert.deepEqual(capabilities._scopes, ["temp", "app"]);
-    assert.deepEqual(capabilities._mime_types, ["image/jpeg", "image/png", "image/webp", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
+    assert.deepEqual(capabilities._mime_types, ["image/jpeg", "image/png", "image/webp", "video/mp4", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
     assert.deepEqual(capabilities._image_mime_types, ["image/jpeg", "image/png", "image/webp"]);
     assert.equal(capabilities._max_upload_bytes, DEFAULT_MAX_IMAGE_BYTES);
     assert.equal(capabilities._transport._multipart_upload, true);
@@ -1044,6 +1044,11 @@ async function test_file_validation_for_csv_and_pdf() {
       _bytes: PDF_BYTES
     });
     assert.equal(pdf._mime_type, "application/pdf");
+    await assert.rejects(
+      () => module.storeTrustedBuffer({ _scope: "temp", _app_id: "pc-10", _env: "default",
+        _filename: "not-video.mp4", _mime_type: "video/mp4", _bytes: PDF_BYTES }),
+      (error: any) => error?._code === "E_FILE_INVALID_BYTES"
+    );
 
     await assert.rejects(
       () => module.storeTrustedBuffer({ _scope: "temp", _app_id: "pc-10", _env: "default", _filename: "script.csv", _mime_type: "text/csv", _bytes: SCRIPT_BYTES }),

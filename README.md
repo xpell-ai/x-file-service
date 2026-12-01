@@ -10,6 +10,13 @@ Canonical Xpell File Service V1 server module.
 
 Phase 2B provides the shared `xpell-file-ref` V1 contract, a safe server-side file store under `<work_folder>/files`, image validation for JPEG/PNG/WebP, app/env-scoped metadata, temp cleanup, public metadata/delete/promote ops, authenticated upload-slot creation, one-time multipart HTTP upload, a browser-side `file-client`, and a trusted server-only resolver for consuming modules.
 
+The local MP4 profile accepts non-fragmented H.264 with optional AAC through
+the same explicit file reference and upload paths. It checks container
+bounds, track metadata, sample locations and H.264 NAL framing. The profile
+supports up to 120 seconds and at most 1920 pixels on either side with a
+1920 × 1080 pixel-area limit. The existing upload byte limit applies.
+
+
 Phase 2B intentionally does not include download URLs, food-image-analyzer integration, XVibe changes, or XMCP changes.
 
 ## Module

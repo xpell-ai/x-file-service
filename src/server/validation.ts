@@ -14,6 +14,7 @@ import {
   XPELL_IMAGE_MIME_TYPES_V1
 } from "../shared/contract.js";
 import { FileServiceError } from "./FileServiceError.js";
+import { validateMp4 } from "./mp4.js";
 
 const FILE_ID_PATTERN = /^file_[a-f0-9]{32}$/;
 
@@ -81,6 +82,7 @@ export function allowed_extensions_for_mime(mime_type: XpellFileMimeTypeV1): str
   if (mime_type === "image/jpeg") return [".jpg", ".jpeg"];
   if (mime_type === "image/png") return [".png"];
   if (mime_type === "image/webp") return [".webp"];
+  if (mime_type === "video/mp4") return [".mp4"];
   if (mime_type === "application/pdf") return [".pdf"];
   if (mime_type === "text/csv" || mime_type === "application/csv" || mime_type === "application/vnd.ms-excel") return [".csv"];
   return [];
@@ -110,6 +112,10 @@ export function validate_file_bytes(bytes: Buffer, mime_type: XpellFileMimeTypeV
     });
   }
 
+  if (mime_type === "video/mp4") {
+    validateMp4(bytes);
+    return;
+  }
   if (mime_type === "application/pdf") {
     if (bytes.length >= 4 && bytes.subarray(0, 4).toString("ascii") === "%PDF") return;
     throw new FileServiceError("E_FILE_INVALID_BYTES", "File bytes do not match declared MIME type", {

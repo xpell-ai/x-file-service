@@ -7,6 +7,7 @@ export type XpellImageMimeTypeV1 =
 
 export type XpellFileMimeTypeV1 =
   | XpellImageMimeTypeV1
+  | "video/mp4"
   | "text/csv"
   | "application/csv"
   | "application/vnd.ms-excel"
