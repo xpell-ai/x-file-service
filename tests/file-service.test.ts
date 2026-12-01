@@ -248,7 +248,7 @@ async function test_file_client_contract_and_registration() {
   assert.ok(FileClientModule._ops.upload);
   assert.equal(FileClientModule._skill._type, "client-module-api");
   assert.equal((FileClientModule._skill as any)._runtime._target, "client");
-  assert.deepEqual((FileClientModule._skill as any)._capabilities._accepted_mime_types, ["image/jpeg", "image/png", "image/webp", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
+  assert.deepEqual((FileClientModule._skill as any)._capabilities._accepted_mime_types, ["image/jpeg", "image/png", "image/webp", "video/mp4", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
   assert.deepEqual((FileClientModule._skill as any)._capabilities._accepted_image_mime_types, ["image/jpeg", "image/png", "image/webp"]);
   assert.deepEqual((FileClientModule._skill as any)._capabilities._scopes, ["temp", "app"]);
   assert.equal((FileClientModule._skill as any)._capabilities._server_dependency, "file-service");
@@ -570,7 +570,7 @@ async function test_contract_and_capabilities() {
 
     const capabilities = assertOk(await module._get_capabilities({ _module: "file-service", _op: "get-capabilities", _params: {} } as any));
     assert.deepEqual(capabilities._scopes, ["temp", "app"]);
-    assert.deepEqual(capabilities._mime_types, ["image/jpeg", "image/png", "image/webp", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
+    assert.deepEqual(capabilities._mime_types, ["image/jpeg", "image/png", "image/webp", "video/mp4", "text/csv", "application/csv", "application/vnd.ms-excel", "application/pdf"]);
     assert.deepEqual(capabilities._image_mime_types, ["image/jpeg", "image/png", "image/webp"]);
     assert.equal(capabilities._max_upload_bytes, DEFAULT_MAX_IMAGE_BYTES);
     assert.equal(capabilities._transport._multipart_upload, true);
@@ -1044,6 +1044,11 @@ async function test_file_validation_for_csv_and_pdf() {
       _bytes: PDF_BYTES
     });
     assert.equal(pdf._mime_type, "application/pdf");
+    await assert.rejects(
+      () => module.storeTrustedBuffer({ _scope: "temp", _app_id: "pc-10", _env: "default",
+        _filename: "not-video.mp4", _mime_type: "video/mp4", _bytes: PDF_BYTES }),
+      (error: any) => error?._code === "E_FILE_INVALID_BYTES"
+    );
 
     await assert.rejects(
       () => module.storeTrustedBuffer({ _scope: "temp", _app_id: "pc-10", _env: "default", _filename: "script.csv", _mime_type: "text/csv", _bytes: SCRIPT_BYTES }),
@@ -1064,6 +1069,42 @@ async function test_oversize() {
   await withWorkFolder(async (work_folder) => {
     const module = await createReadyModule(work_folder, { _max_image_bytes: 4 });
     await assert.rejects(() => storeImage(module), /maximum allowed size/);
+  });
+}
+
+async function test_bounded_mp4() {
+  const fixture = (name: string) => readFile(new URL(`../../tests/fixtures/mp4/${name}.mp4`, import.meta.url));
+  await withWorkFolder(async (work_folder) => {
+    const module = await createReadyModule(work_folder);
+    const store = (_bytes: Buffer) => module.storeTrustedBuffer({
+      _scope: "temp", _app_id: "pc-10", _env: "default", _filename: "clip.mp4", _mime_type: "video/mp4", _bytes
+    });
+    const supported = await fixture("supported");
+    const ref = await store(supported);
+    assert.equal(ref._mime_type, "video/mp4");
+    assert.equal(ref._sha256, createHash("sha256").update(supported).digest("hex"));
+    for (const name of ["wide", "long"]) {
+      const bytes = await fixture(name);
+      await assert.rejects(() => store(bytes), { _code: "E_FILE_INVALID_BYTES" }, name);
+    }
+
+    const different_dimensions = Buffer.from(supported);
+    const track = different_dimensions.indexOf("tkhd");
+    const video = different_dimensions.indexOf("avc1", different_dimensions.indexOf("stsd"));
+    assert.ok(track > 0 && video > 0);
+    different_dimensions.writeUInt32BE(162 * 65_536, track + 80);
+    different_dimensions.writeUInt16BE(162, video + 28);
+    await assert.rejects(() => store(different_dimensions), { _code: "E_FILE_INVALID_BYTES" }, "codec dimensions");
+
+    const inconsistent_timing = Buffer.from(supported);
+    const timing = inconsistent_timing.indexOf("stts");
+    assert.ok(timing > 0);
+    inconsistent_timing.writeUInt32BE(2, timing + 12);
+    await assert.rejects(() => store(inconsistent_timing), { _code: "E_FILE_INVALID_BYTES" }, "timing count");
+
+    const unsupported_description = Buffer.from(supported);
+    unsupported_description.write("avc3", video);
+    await assert.rejects(() => store(unsupported_description), { _code: "E_FILE_INVALID_BYTES" }, "sample entry");
   });
 }
 
@@ -1266,6 +1307,7 @@ async function run() {
   await test_invalid_public_params();
   await test_image_validation();
   await test_file_validation_for_csv_and_pdf();
+  await test_bounded_mp4();
   await test_oversize();
   await test_temp_expiry_cleanup();
   await test_delete_expired_temp_file();

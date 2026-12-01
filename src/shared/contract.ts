@@ -17,6 +17,7 @@ export const XPELL_IMAGE_MIME_TYPES_V1 = [
 
 export const XPELL_FILE_MIME_TYPES_V1 = [
   ...XPELL_IMAGE_MIME_TYPES_V1,
+  "video/mp4",
   "text/csv",
   "application/csv",
   "application/vnd.ms-excel",
@@ -29,6 +30,7 @@ export const XPELL_FILE_EXTENSIONS_V1 = [
   ".png",
   ".jpg",
   ".jpeg",
+  ".mp4",
   ".webp"
 ] as const;
 
