@@ -83,6 +83,7 @@ export function allowed_extensions_for_mime(mime_type: XpellFileMimeTypeV1): str
   if (mime_type === "image/png") return [".png"];
   if (mime_type === "image/webp") return [".webp"];
   if (mime_type === "video/mp4") return [".mp4"];
+  if (mime_type === "video/quicktime") return [".mov"];
   if (mime_type === "application/pdf") return [".pdf"];
   if (mime_type === "text/csv" || mime_type === "application/csv" || mime_type === "application/vnd.ms-excel") return [".csv"];
   return [];

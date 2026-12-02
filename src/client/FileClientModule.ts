@@ -12,7 +12,7 @@ import {
   FILE_SERVICE_MODULE_ID,
   FILE_SERVICE_PACKAGE_NAME,
   FILE_SERVICE_VERSION,
-  XPELL_FILE_MIME_TYPES_V1,
+  DEFAULT_FILE_MIME_TYPES_V1,
   XPELL_FILE_REF_TYPE,
   XPELL_FILE_REF_VERSION,
   XPELL_FILE_SCOPES_V1,
@@ -64,6 +64,7 @@ export type FileClientFetch = (input: unknown, init?: Record<string, unknown>) =
 export type FileClientModuleOptions = {
   _send_xcmd: FileClientSendXcmd;
   _fetch?: FileClientFetch;
+  _accepted_mime_types?: readonly XpellFileMimeTypeV1[];
   _resolve_upload_url?: (url: string) => string;
 };
 
@@ -163,7 +164,7 @@ export const FILE_CLIENT_SKILL: XpellSkill & Record<string, unknown> = {
     ]
   },
   _capabilities: {
-    _accepted_mime_types: XPELL_FILE_MIME_TYPES_V1,
+    _accepted_mime_types: DEFAULT_FILE_MIME_TYPES_V1,
     _accepted_image_mime_types: XPELL_IMAGE_MIME_TYPES_V1,
     _scopes: XPELL_FILE_SCOPES_V1,
     _output_type: XPELL_FILE_REF_TYPE,
@@ -208,6 +209,7 @@ export class FileClientModule extends XModule {
 
   private readonly send_xcmd: FileClientSendXcmd;
   private readonly fetch_impl: FileClientFetch;
+  private readonly accepted_mime_types: readonly XpellFileMimeTypeV1[];
   private readonly resolve_upload_url: (url: string) => string;
   private readonly file_handles = new Map<string, XpellBrowserFileLike>();
   private upload_status: FileClientUploadStatus = {
@@ -218,6 +220,7 @@ export class FileClientModule extends XModule {
   constructor(options: FileClientModuleOptions) {
     super({ _name: FILE_CLIENT_MODULE_ID });
     this.send_xcmd = options._send_xcmd;
+    this.accepted_mime_types = [...(options._accepted_mime_types ?? DEFAULT_FILE_MIME_TYPES_V1)];
     this.fetch_impl = options._fetch ?? this.readGlobalFetch();
     this.resolve_upload_url = options._resolve_upload_url ?? ((url) => url);
   }
@@ -488,14 +491,14 @@ export class FileClientModule extends XModule {
 
   private readMimeType(value: unknown, filename: string): XpellFileMimeTypeV1 {
     const mime_type = typeof value === "string" ? value.toLowerCase().trim() : "";
-    if ((XPELL_FILE_MIME_TYPES_V1 as readonly string[]).includes(mime_type)) {
+    if (this.accepted_mime_types.some(value => value === mime_type)) {
       return mime_type as XpellFileMimeTypeV1;
     }
     const inferred = this.inferMimeFromFilename(filename);
-    if (!mime_type && inferred) return inferred;
+    if (!mime_type && inferred && this.accepted_mime_types.includes(inferred)) return inferred;
     throw new FileClientError("E_FILE_CLIENT_UNSUPPORTED_MIME", "Unsupported file MIME type", {
       _mime_type: value,
-      _accepted_mime_types: XPELL_FILE_MIME_TYPES_V1
+      _accepted_mime_types: this.accepted_mime_types
     });
   }
 
@@ -559,7 +562,7 @@ export class FileClientModule extends XModule {
     }
     const file_ref = value as any;
     const scope_ok = file_ref._scope === "temp" || file_ref._scope === "app";
-    const mime_ok = (XPELL_FILE_MIME_TYPES_V1 as readonly string[]).includes(file_ref._mime_type);
+    const mime_ok = this.accepted_mime_types.includes(file_ref._mime_type);
     if (
       file_ref._type !== XPELL_FILE_REF_TYPE ||
       file_ref._version !== XPELL_FILE_REF_VERSION ||

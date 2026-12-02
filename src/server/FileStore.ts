@@ -16,6 +16,9 @@ import type {
   XpellFileScopeContext,
   XpellFileScopeV1
 } from "../shared/types.js";
+import { mediaUploadLimit, type XpellMediaPolicy } from "../shared/mediaPolicy.js";
+import { validateStillImage } from "./stillImage.js";
+import { validateCameraVideo } from "./cameraVideo.js";
 import { FileServiceError } from "./FileServiceError.js";
 import {
   assert_file_id,
@@ -94,12 +97,67 @@ export class XpellFileStore {
   readonly _max_image_bytes: number;
 
   private _ready = false;
+  readonly #mediaPolicies = new Map<string, XpellMediaPolicy>();
 
   constructor(options: XpellFileStoreOptions) {
     this._work_folder = path.resolve(normalize_scope_segment(options._work_folder, "_work_folder"));
     this._root = path.resolve(this._work_folder, "files");
     this._temp_ttl_ms = options._temp_ttl_ms ?? DEFAULT_TEMP_FILE_TTL_MS;
     this._max_image_bytes = options._max_image_bytes ?? DEFAULT_MAX_IMAGE_BYTES;
+  }
+
+  /** Trusted host registration only. The first policy for an app/env is immutable. */
+  registerMediaPolicy(scope: XpellFileScopeContext, input: XpellMediaPolicy): void {
+    const { _app_id, _env } = normalize_scope_context(scope);
+    const key = JSON.stringify([_app_id, _env]);
+    const policy = structuredClone(input);
+    const { _image, _video } = policy;
+    const limits = [_image._max_bytes, _image._max_pixels, _video._max_bytes,
+      _video._max_long_side, _video._max_short_side, _video._max_seconds, _video._max_frame_rate];
+    const allowed = (values: readonly string[], supported: readonly string[]) =>
+      Array.isArray(values) && values.every(value => supported.includes(value));
+    if (limits.some(limit => !Number.isSafeInteger(limit) || limit <= 0) ||
+        _video._max_short_side > _video._max_long_side ||
+        !allowed(_image._mime_types, ["image/jpeg", "image/png", "image/webp"]) ||
+        !allowed(_video._mime_types, ["video/mp4", "video/quicktime"]) ||
+        !allowed(_video._video_codecs, ["h264", "hevc"]) ||
+        !allowed(_video._audio_codecs, ["aac", "none"])) {
+      throw new FileServiceError("E_INVALID_PARAMS", "Invalid application media policy");
+    }
+    const existing = this.#mediaPolicies.get(key);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(policy)) {
+      throw new FileServiceError("E_INVALID_PARAMS", "Application media policy is already registered");
+    }
+    this.#mediaPolicies.set(key, policy);
+  }
+
+  getUploadLimit(scope: XpellFileScopeContext, mime: XpellFileMimeTypeV1): number {
+    const policy = this.#mediaPolicy(normalize_scope_context(scope), mime);
+    const max = policy ? mediaUploadLimit(policy, mime) :
+      mime === "video/quicktime" ? undefined : this._max_image_bytes;
+    if (max === undefined) {
+      throw new FileServiceError("E_UNSUPPORTED_MIME_TYPE", "MIME type is not enabled for this application", { _mime_type: mime });
+    }
+    return max;
+  }
+
+  /** Recheck trusted bytes against the app's current admission policy. */
+  validateUploadBytes(scope: XpellFileScopeContext, mime: XpellFileMimeTypeV1, bytes: Buffer): void {
+    const context = normalize_scope_context(scope);
+    const maxBytes = this.getUploadLimit(context, mime);
+    const policy = this.#mediaPolicy(context, mime);
+    if (policy && mime.startsWith("video/")) {
+      validateCameraVideo(bytes, mime, policy._video);
+    } else {
+      validate_file_bytes(bytes, mime, maxBytes);
+      if (policy) validateStillImage(bytes, mime, policy._image._max_pixels);
+    }
+  }
+
+  #mediaPolicy(scope: XpellFileScopeContext, mime: XpellFileMimeTypeV1) {
+    if (mime.startsWith("image/") || mime.startsWith("video/")) {
+      return this.#mediaPolicies.get(JSON.stringify([scope._app_id, scope._env]));
+    }
   }
 
   get ready() {
@@ -172,7 +230,7 @@ export class XpellFileStore {
     const filename = sanitize_filename(input._filename);
     const mime_type = normalize_mime_type(input._mime_type);
     validate_filename_for_mime(filename, mime_type);
-    validate_file_bytes(input._bytes, mime_type, this._max_image_bytes);
+    this.validateUploadBytes(context, mime_type, input._bytes);
 
     const file_id = this.generateFileId();
     const paths = this.pathsFor(scope, context._app_id, context._env, file_id);

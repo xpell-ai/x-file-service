@@ -15,7 +15,7 @@ export const XPELL_IMAGE_MIME_TYPES_V1 = [
   "image/webp"
 ] as const satisfies readonly XpellImageMimeTypeV1[];
 
-export const XPELL_FILE_MIME_TYPES_V1 = [
+export const DEFAULT_FILE_MIME_TYPES_V1 = [
   ...XPELL_IMAGE_MIME_TYPES_V1,
   "video/mp4",
   "text/csv",
@@ -24,6 +24,8 @@ export const XPELL_FILE_MIME_TYPES_V1 = [
   "application/pdf"
 ] as const satisfies readonly XpellFileMimeTypeV1[];
 
+export const XPELL_FILE_MIME_TYPES_V1 = [...DEFAULT_FILE_MIME_TYPES_V1, "video/quicktime"] as const;
+
 export const XPELL_FILE_EXTENSIONS_V1 = [
   ".csv",
   ".pdf",
@@ -31,6 +33,7 @@ export const XPELL_FILE_EXTENSIONS_V1 = [
   ".jpg",
   ".jpeg",
   ".mp4",
+  ".mov",
   ".webp"
 ] as const;
 

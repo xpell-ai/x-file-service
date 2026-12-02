@@ -17,6 +17,7 @@ import {
   FILE_SERVICE_MODULE_ID,
   FILE_SERVICE_PACKAGE_NAME,
   FILE_SERVICE_VERSION,
+  DEFAULT_FILE_MIME_TYPES_V1,
   XPELL_FILE_MIME_TYPES_V1,
   XPELL_FILE_REF_TYPE,
   XPELL_FILE_REF_VERSION,
@@ -402,7 +403,7 @@ export class FileServiceModule extends XModule {
       _module: FILE_SERVICE_MODULE_ID,
       _package: FILE_SERVICE_PACKAGE_NAME,
       _scopes: XPELL_FILE_SCOPES_V1,
-      _mime_types: XPELL_FILE_MIME_TYPES_V1,
+      _mime_types: DEFAULT_FILE_MIME_TYPES_V1,
       _image_mime_types: XPELL_IMAGE_MIME_TYPES_V1,
       _max_upload_bytes: this.store._max_image_bytes,
       _max_image_bytes: this.store._max_image_bytes,
@@ -425,6 +426,14 @@ export class FileServiceModule extends XModule {
 
   async storeTrustedBuffer(input: Parameters<XpellFileStore["storeTrustedBuffer"]>[0]) {
     return this.store.storeTrustedBuffer(input);
+  }
+
+  registerMediaPolicy(...args: Parameters<XpellFileStore["registerMediaPolicy"]>): void {
+    this.store.registerMediaPolicy(...args);
+  }
+
+  getUploadLimit(...args: Parameters<XpellFileStore["getUploadLimit"]>): number {
+    return this.store.getUploadLimit(...args);
   }
 
   async cleanupExpiredTempFiles(now_ms?: number) {
@@ -459,10 +468,13 @@ export class FileServiceModule extends XModule {
     });
   }
 
-  getUploadSlot(upload_id: string): XpellFileUploadSlotV1 | null {
+  getUploadSlot(upload_id: string, token?: string): XpellFileUploadSlotV1 | null {
     this.cleanupExpiredUploadSlots();
     const slot = this.upload_slots.get(upload_id);
     if (!slot) return null;
+    if (token !== undefined && !this.tokenMatches(token, slot._token_hash)) {
+      throw new FileServiceError("E_UPLOAD_TOKEN_INVALID", "Invalid upload token", { _upload_id: upload_id });
+    }
     return this.publicUploadSlot(slot, "");
   }
 
@@ -488,10 +500,11 @@ export class FileServiceModule extends XModule {
       const mime_type = normalize_mime_type(params._mime_type);
       validate_filename_for_mime(filename, mime_type);
       const size_bytes = this.readSizeBytes(params._size_bytes);
-      if (size_bytes > this.store._max_image_bytes) {
+      const max_size_bytes = this.getUploadLimit(context, mime_type);
+      if (size_bytes > max_size_bytes) {
         throw new FileServiceError("E_FILE_TOO_LARGE", "Upload slot size exceeds maximum file size", {
           _size_bytes: size_bytes,
-          _max_size_bytes: this.store._max_image_bytes
+          _max_size_bytes: max_size_bytes
         });
       }
 
@@ -502,6 +515,7 @@ export class FileServiceModule extends XModule {
         _filename: filename,
         _mime_type: mime_type,
         _size_bytes: size_bytes,
+        _max_size_bytes: max_size_bytes,
         _auth: auth
       });
 
@@ -566,6 +580,7 @@ export class FileServiceModule extends XModule {
     _filename: string;
     _mime_type: XpellFileMimeTypeV1;
     _size_bytes: number;
+    _max_size_bytes: number;
     _auth: FileServiceAuthContext;
   }): XpellFileUploadSlotV1 {
     this.cleanupExpiredUploadSlots();
@@ -585,7 +600,7 @@ export class FileServiceModule extends XModule {
       _filename: input._filename,
       _mime_type: input._mime_type,
       _size_bytes: input._size_bytes,
-      _max_size_bytes: this.store._max_image_bytes,
+      _max_size_bytes: input._max_size_bytes,
       _expires_at: expires_at,
       _token_hash: this.hashToken(token),
       _auth: input._auth
