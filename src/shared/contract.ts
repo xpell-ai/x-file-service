@@ -2,7 +2,7 @@ import type { XpellFileMimeTypeV1, XpellImageMimeTypeV1 } from "./types.js";
 
 export const FILE_SERVICE_MODULE_ID = "file-service";
 export const FILE_SERVICE_PACKAGE_NAME = "@xpell/file-service";
-export const FILE_SERVICE_VERSION = "0.1.0";
+export const FILE_SERVICE_VERSION = "2.1.0";
 
 export const XPELL_FILE_REF_TYPE = "xpell-file-ref";
 export const XPELL_FILE_REF_VERSION = 1;

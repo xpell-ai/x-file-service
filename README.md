@@ -1,28 +1,14 @@
 # @xpell/file-service
 
-## Supporting release candidate
+Version **2.1.0** aligns File Service with the coordinated Xpell SDK release.
+The `file-service` and `file-client` skills report the package version.
+Serialized `xpell-file-ref` objects continue to use protocol version 1.
+See the [changelog](./CHANGELOG.md) and [MIT license](./LICENSE).
 
-Version **0.1.0** supports the coordinated Xpell 2.0.8 candidate. Target date:
-**13 November 2026**; not published. See [CHANGELOG](./CHANGELOG.md) and
-the [MIT license](./LICENSE). The package retains its independent version.
-
-Canonical Xpell File Service V1 server module.
-
-Phase 2B provides the shared `xpell-file-ref` V1 contract, a safe server-side file store under `<work_folder>/files`, image validation for JPEG/PNG/WebP, app/env-scoped metadata, temp cleanup, public metadata/delete/promote ops, authenticated upload-slot creation, one-time multipart HTTP upload, a browser-side `file-client`, and a trusted server-only resolver for consuming modules.
-
-The default MP4 profile accepts a single progressive, 8-bit 4:2:0 H.264
-(`avc1`) video track. Audio tracks, including AAC, and fragmented or externally
-referenced media are outside this profile. File Service checks the H.264
-parameter sets and picture headers, coded and visible dimensions, and the
-decode and presentation timelines. It supports up to 120 seconds and visible
-frames up to 1920 pixels on either side and 2,073,600 pixels in area. Coded
-frames may include standard 16-pixel block padding within a limit of 8,160
-blocks. Square pixels, an unscaled track and at most one normal-rate
-presentation edit are supported. The profile caps the decode rate at 120
-frames per second. The existing upload byte limit applies.
-
-
-Phase 2B intentionally does not include download URLs, food-image-analyzer integration, XVibe changes, or XMCP changes.
+File Service stores files under `<work_folder>/files`, manages metadata by
+application and environment, and cleans up expired temporary files. It provides
+authenticated upload slots, one-time multipart HTTP uploads, a browser-side
+`file-client`, and a trusted server-only resolver.
 
 ## Module
 
@@ -52,7 +38,19 @@ const file_client = createFileClientModule({
 });
 ```
 
-## Application media policy
+## Default media policy
+
+Scopes without a registered policy accept JPEG, PNG, WebP, MP4, CSV, and PDF.
+The default upload cap is 10 MiB. The MP4 validator accepts one silent,
+progressive, 8-bit 4:2:0 H.264 (`avc1`) video track in a self-contained,
+non-fragmented file. It checks codec headers, dimensions, and decode and
+presentation timelines. It caps duration at 120 seconds and the decode rate at
+120 frames per second. Visible frames are limited to 1920 pixels on either
+side and 2,073,600 pixels in area. Standard coded-frame padding is allowed up
+to 8,160 blocks. The profile requires square pixels and an unscaled track and
+supports at most one normal-rate presentation edit.
+
+## Application-configured media policy
 
 Trusted server composition can register an `XpellMediaPolicy` for a specific
 application and environment on the File Service instance already owned by
@@ -68,18 +66,17 @@ token before buffering the request and limits the body to the declared file
 size plus bounded framing overhead. In-flight uploads have a shared body
 memory budget. A slot is consumed once.
 
-Opted-in camera validation checks still JPEG, PNG and WebP envelopes and
-bounded H.264 or HEVC in self-contained MP4 or QuickTime movies, including
-fragmented sample tables. Video checks cover local sample references,
-dimensions, track timing and codec headers. Audio acceptance covers AAC and
-silent files according to the configured policy. Validation does not decode
-media payloads. Native playback is determined by the serving application and
-the customer's browser and system codecs.
+An application can opt into bounded H.264 or HEVC video in self-contained MP4
+or QuickTime, including fragmented movies, with AAC audio or silent video
+according to its policy. For example, long- and short-side limits of 3840 and
+2160 pixels can admit UHD video in either orientation when the file meets the
+other configured limits. Validation checks JPEG, PNG, and WebP image envelopes
+and checks video sample references, dimensions, track timing, and codec headers.
+It does not decode the media payloads. Playback depends on the serving
+application and available browser and system codecs.
 
-Scopes without a policy keep the default MIME admission and validation,
-including the legacy byte cap and silent H.264 MP4 profile. A browser client
-can pass `_accepted_mime_types` to reflect an opted-in app's server policy. Its
-default accepted MIME types stay the same.
+The browser client can pass `_accepted_mime_types` to match the application's
+server policy. Other scopes continue to use the default policy.
 
 ## Public Ops
 
