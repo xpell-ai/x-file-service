@@ -4,6 +4,7 @@ import { FileServiceError } from "./FileServiceError.js";
 import type { FileServiceModule } from "./FileServiceModule.js";
 
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+const MAX_ACTIVE_BODY_BYTES = 256 * 1024 ** 2;
 
 type MultipartFilePart = {
   _filename: string;
@@ -21,17 +22,36 @@ export function createFileServiceUploadRouter(
 ): Router {
   const route_base_path = options._route_base_path ?? file_service._upload_route_base_path;
   const router = express.Router();
+  const activeSlots = new Set<string>();
+  let activeBytes = 0;
 
   router.post(`${route_base_path}/:upload_id`, async (req, res) => {
+    let release: (() => void) | undefined;
     try {
       const upload_id = readRouteParam(req.params.upload_id, "_upload_id");
       const token = readUploadToken(req);
-      const slot = file_service.getUploadSlot(upload_id);
+      const slot = file_service.getUploadSlot(upload_id, token);
       if (!slot) {
         throw new FileServiceError("E_UPLOAD_SLOT_NOT_FOUND", "Upload slot not found", { _upload_id: upload_id });
       }
 
-      const body = await readRequestBody(req, Math.min(slot._max_size_bytes, slot._size_bytes) + MULTIPART_OVERHEAD_BYTES);
+      const limit = Math.min(slot._max_size_bytes, slot._size_bytes) + MULTIPART_OVERHEAD_BYTES;
+      const declared = req.headers["content-length"];
+      const capacity = declared === undefined ? limit : Number(declared);
+      if (!Number.isSafeInteger(capacity) || capacity <= 0 || capacity > limit) {
+        throw new FileServiceError("E_FILE_TOO_LARGE", "Multipart upload exceeds upload slot size",
+          { _max_body_bytes: limit });
+      }
+      if (activeSlots.has(upload_id) || activeBytes + capacity > Math.max(MAX_ACTIVE_BODY_BYTES, capacity)) {
+        res.setHeader("Connection", "close").status(503).json({
+          _ok: false, _result: { _code: "E_NOT_READY", _message: "Upload capacity is busy. Try again later." }
+        });
+        return;
+      }
+      activeSlots.add(upload_id);
+      activeBytes += capacity;
+      release = () => { activeSlots.delete(upload_id); activeBytes -= capacity; };
+      const body = await readRequestBody(req, capacity);
       const part = parseMultipartFile(body, readContentType(req));
       const file_ref = await file_service.acceptMultipartUpload({
         _upload_id: upload_id,
@@ -52,6 +72,7 @@ export function createFileServiceUploadRouter(
         });
     } catch (error) {
       const normalized = normalizeUploadHttpError(error);
+      if (!req.readableEnded) res.setHeader("Connection", "close");
       res
         .status(normalized._status)
         .setHeader("Cache-Control", "no-store")
@@ -63,6 +84,8 @@ export function createFileServiceUploadRouter(
             ...(normalized._details ? { _details: normalized._details } : {})
           }
         });
+    } finally {
+      release?.();
     }
   });
 
@@ -107,21 +130,19 @@ function readUploadToken(req: express.Request): string {
 }
 
 async function readRequestBody(req: express.Request, max_bytes: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
+  const body = Buffer.allocUnsafe(max_bytes);
   let total = 0;
-
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += bytes.length;
-    if (total > max_bytes) {
+    if (total + bytes.length > max_bytes) {
       throw new FileServiceError("E_FILE_TOO_LARGE", "Multipart upload exceeds upload slot size", {
         _max_body_bytes: max_bytes
       });
     }
-    chunks.push(bytes);
+    bytes.copy(body, total);
+    total += bytes.length;
   }
-
-  return Buffer.concat(chunks);
+  return body.subarray(0, total);
 }
 
 function parseMultipartFile(bytes: Buffer, content_type: string): MultipartFilePart {

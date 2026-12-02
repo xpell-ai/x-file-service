@@ -18,6 +18,8 @@ import {
   XpellFileStore,
   createFileServiceUploadRouter,
   createFileServiceModule,
+  mediaMimeFromFilename,
+  type XpellMediaPolicy,
   type XpellFileRefV1
 } from "../src/server/index.js";
 
@@ -1072,6 +1074,136 @@ async function test_oversize() {
   });
 }
 
+async function test_application_camera_policy() {
+  const app = { _app_id: "camera", _env: "default" };
+  const imageBytes = 8 * 1024 ** 2;
+  const videoBytes = 100 * 1024 ** 2;
+  const policy = {
+    _image: { _mime_types: ["image/jpeg", "image/png", "image/webp"], _max_bytes: imageBytes, _max_pixels: 48_000_000 },
+    _video: {
+      _mime_types: ["video/mp4", "video/quicktime"], _audio_codecs: ["none", "aac"], _video_codecs: ["h264", "hevc"],
+      _max_bytes: videoBytes, _max_long_side: 3840, _max_short_side: 2160, _max_seconds: 120, _max_frame_rate: 120,
+    },
+  } as const satisfies XpellMediaPolicy;
+  const fixture = (name: string) => readFile(new URL(`../../tests/fixtures/camera/${name}`, import.meta.url));
+  const mime = (name: string) => {
+    const type = mediaMimeFromFilename(name);
+    assert.ok(type);
+    return type;
+  };
+
+  await withWorkFolder(async work_folder => {
+    const module = await createReadyModule(work_folder);
+    module.registerMediaPolicy(app, policy);
+    assert.throws(() => module.registerMediaPolicy(app, { ...policy, _image: { ...policy._image, _max_pixels: 1 } }),
+      { _code: "E_INVALID_PARAMS" });
+    const photo = await fixture("48mp.png");
+    const rotated = await fixture("camera-rotated.mov");
+    const validate = (name: string, bytes: Buffer) => module.store.validateUploadBytes(app, mime(name), bytes);
+    for (const name of ["48mp.jpg", "48mp.png", "48mp.webp", "landscape-avc-aac.mp4", "camera-avc-aac.mov",
+      "portrait-hevc-hdr.mov", "camera-rotated.mov", "camera-hevc-120.mp4", "duration-120.mp4",
+      "duration-120-aac.mp4", "fragmented-avc-aac.mp4"]) {
+      validate(name, await fixture(name));
+    }
+    for (const name of ["dci.mp4", "rate-121.mp4", "pcm.mov"]) {
+      const bytes = await fixture(name);
+      assert.throws(() => validate(name, bytes), { _code: "E_FILE_INVALID_BYTES" }, name);
+    }
+    for (const layout of ["classic", "fragmented"]) {
+      const atLimit = `rate-120-short-${layout}.mp4`;
+      const overLimit = `rate-121-short-${layout}.mp4`;
+      validate(atLimit, await fixture(atLimit));
+      const clip = await fixture(overLimit);
+      assert.throws(() => validate(overLimit, clip), /configured frame rate limit/, overLimit);
+    }
+    assert.throws(() => validate("broken.mov", rotated.subarray(0, -1)), { _code: "E_FILE_INVALID_BYTES" });
+    assert.throws(() => validate("wrong.mp4", rotated), { _code: "E_FILE_INVALID_BYTES" });
+    assert.throws(() => validate("wrong.mov", photo), { _code: "E_FILE_INVALID_BYTES" });
+    assert.throws(() => validate("broken.png", photo.subarray(0, -1)), { _code: "E_FILE_INVALID_BYTES" });
+    const jpeg = await fixture("48mp.jpg");
+    const tooManyPixels = Buffer.from(jpeg);
+    const frame = tooManyPixels.indexOf(Buffer.from([0xff, 0xc0]));
+    assert.ok(frame > 0);
+    tooManyPixels.writeUInt16BE(8001, frame + 7);
+    assert.throws(() => validate("wide.jpg", tooManyPixels), /pixel limit/);
+    const corruptPng = Buffer.from(photo);
+    corruptPng[50]! ^= 1;
+    assert.throws(() => validate("corrupt.png", corruptPng), /Invalid PNG image chunk/);
+
+    // JPEG app segments fill the byte limit without changing the original pixels.
+    const limitPhoto = Buffer.alloc(imageBytes);
+    jpeg.copy(limitPhoto, 0, 0, 2);
+    let extra = imageBytes - jpeg.length;
+    let offset = 2;
+    while (extra) {
+      let segment = Math.min(extra, 65_537);
+      if (extra > segment && extra - segment < 4) segment -= 4;
+      limitPhoto.writeUInt16BE(0xffef, offset);
+      limitPhoto.writeUInt16BE(segment - 2, offset + 2);
+      offset += segment;
+      extra -= segment;
+    }
+    jpeg.copy(limitPhoto, offset, 2);
+    validate("limit.jpg", limitPhoto);
+    assert.throws(() => validate("oversize.jpg", Buffer.concat([limitPhoto, Buffer.alloc(1)])),
+      { _code: "E_FILE_TOO_LARGE" });
+
+    const landscape = await fixture("landscape-avc-aac.mp4");
+    const hevc = await fixture("camera-hevc-120.mp4");
+    const duration = await fixture("duration-120.mp4");
+    const extended = Buffer.from(duration);
+    const header = extended.indexOf("mvhd");
+    assert.ok(header > 0);
+    extended.writeUInt32BE(120_001, header + 20);
+    assert.throws(() => validate("long.mp4", extended), { _code: "E_FILE_INVALID_BYTES" });
+    for (const [constraint, name, bytes] of [
+      [{ _audio_codecs: ["none"] }, "aac.mp4", landscape],
+      [{ _audio_codecs: ["aac"] }, "no-audio.mp4", hevc],
+      [{ _video_codecs: ["h264"] }, "hevc.mp4", hevc],
+      [{ _mime_types: ["video/mp4"] }, "test.mov", rotated],
+    ] as const) {
+      const restricted = { ...app, _env: Object.keys(constraint)[0]! + name };
+      module.registerMediaPolicy(restricted, { ...policy, _video: { ...policy._video, ...constraint } });
+      assert.throws(() => module.store.validateUploadBytes(restricted, mime(name), bytes), /application|policy|AAC|camera video/i);
+    }
+
+    const params = (name: string, size: number, overrides: Record<string, unknown> = {}) =>
+      createUploadParams({ ...app, _filename: name, _mime_type: mime(name), _size_bytes: size, ...overrides });
+    const slot = async (name: string, size: number) => assertOk(await module._create_upload(uploadCommand(params(name, size)))).upload;
+    assert.equal((await slot("limit.jpg", imageBytes))._max_size_bytes, imageBytes);
+    assert.equal((await slot("limit.mov", videoBytes))._max_size_bytes, videoBytes);
+    assertErr(await module._create_upload(uploadCommand(params("limit.jpg", imageBytes + 1))), "E_FILE_TOO_LARGE");
+    assertErr(await module._create_upload(uploadCommand(params("limit.mov", videoBytes + 1,
+      { _max_size_bytes: videoBytes + 1 }))), "E_FILE_TOO_LARGE");
+    assertErr(await module._create_upload(uploadCommand(params("limit.mov", rotated.length), null)), "E_UPLOAD_AUTH_REQUIRED");
+    assertErr(await module._create_upload(uploadCommand(params("limit.mov", rotated.length,
+      { _env: "other" }))), "E_UNSUPPORTED_MIME_TYPE");
+    assertErr(await module._create_upload(uploadCommand(params("limit.mov", rotated.length,
+      { _app_id: "other" }))), "E_UNSUPPORTED_MIME_TYPE");
+    assert.equal((assertOk(await module._create_upload(uploadCommand(params("old.mp4", DEFAULT_MAX_IMAGE_BYTES,
+      { _app_id: "other" })))).upload)._max_size_bytes, DEFAULT_MAX_IMAGE_BYTES);
+    assert.throws(() => module.store.validateUploadBytes({ ...app, _app_id: "other" }, "video/mp4", landscape),
+      { _code: "E_FILE_INVALID_BYTES" });
+
+    // Padding in a standard free box exercises the complete HTTP path at exactly 100 MiB.
+    const limitClip = Buffer.alloc(videoBytes);
+    landscape.copy(limitClip);
+    limitClip.writeUInt32BE(videoBytes - landscape.length, landscape.length);
+    limitClip.write("free", landscape.length + 4, "ascii");
+    await withUploadServer(module, async origin => {
+      const upload = await slot("limit.mp4", limitClip.length);
+      const multipart = createMultipartBody({ bytes: limitClip, filename: "limit.mp4", mime_type: "video/mp4" });
+      const response = await postMultipart({ ...multipart, url: origin + upload._url,
+        token: upload._headers["X-Xpell-Upload-Token"] });
+      assert.equal(response.status, 201, JSON.stringify(response.json));
+      assert.equal(assertOk(response.json).file_ref._size_bytes, videoBytes);
+      assert.equal(assertOk(response.json).file_ref._sha256, createHash("sha256").update(limitClip).digest("hex"));
+      assert.equal(assertOk(response.json).file_ref._app_id, app._app_id);
+    });
+  });
+  console.log("Configured media checks passed: JPEG/PNG/WebP, AVC/HEVC, AAC/silent, MP4/MOV, 4K orientations, time/rate/bytes, scope and legacy defaults.");
+}
+
 async function test_bounded_mp4() {
   const fixture = (name: string) => readFile(new URL(`../../tests/fixtures/mp4/${name}.mp4`, import.meta.url));
   await withWorkFolder(async (work_folder) => {
@@ -1308,6 +1440,7 @@ async function run() {
   await test_image_validation();
   await test_file_validation_for_csv_and_pdf();
   await test_bounded_mp4();
+  await test_application_camera_policy();
   await test_oversize();
   await test_temp_expiry_cleanup();
   await test_delete_expired_temp_file();

@@ -10,7 +10,7 @@ Canonical Xpell File Service V1 server module.
 
 Phase 2B provides the shared `xpell-file-ref` V1 contract, a safe server-side file store under `<work_folder>/files`, image validation for JPEG/PNG/WebP, app/env-scoped metadata, temp cleanup, public metadata/delete/promote ops, authenticated upload-slot creation, one-time multipart HTTP upload, a browser-side `file-client`, and a trusted server-only resolver for consuming modules.
 
-The local MP4 profile accepts a single progressive, 8-bit 4:2:0 H.264
+The default MP4 profile accepts a single progressive, 8-bit 4:2:0 H.264
 (`avc1`) video track. Audio tracks, including AAC, and fragmented or externally
 referenced media are outside this profile. File Service checks the H.264
 parameter sets and picture headers, coded and visible dimensions, and the
@@ -51,6 +51,35 @@ const file_client = createFileClientModule({
   _send_xcmd: (xcmd) => Wormholes.sendXcmd(xcmd)
 });
 ```
+
+## Application media policy
+
+Trusted server composition can register an `XpellMediaPolicy` for a specific
+application and environment on the File Service instance already owned by
+XNode. Register it before admitting requests for that scope. The first policy
+is immutable for the lifetime of that instance. Upload commands supply a
+filename, MIME type and byte size. They cannot supply or change the policy.
+
+The policy defines accepted image MIME types, bytes and pixels. For video it
+defines accepted MP4 or QuickTime MIME types, video and audio codecs, bytes,
+long and short sides, duration and frame rate. The limits apply at upload
+admission and again when bytes are stored. The multipart route checks the
+token before buffering the request and limits the body to the declared file
+size plus bounded framing overhead. In-flight uploads have a shared body
+memory budget. A slot is consumed once.
+
+Opted-in camera validation checks still JPEG, PNG and WebP envelopes and
+bounded H.264 or HEVC in self-contained MP4 or QuickTime movies, including
+fragmented sample tables. Video checks cover local sample references,
+dimensions, track timing and codec headers. Audio acceptance covers AAC and
+silent files according to the configured policy. Validation does not decode
+media payloads. Native playback is determined by the serving application and
+the customer's browser and system codecs.
+
+Scopes without a policy keep the default MIME admission and validation,
+including the legacy byte cap and silent H.264 MP4 profile. A browser client
+can pass `_accepted_mime_types` to reflect an opted-in app's server policy. Its
+default accepted MIME types stay the same.
 
 ## Public Ops
 

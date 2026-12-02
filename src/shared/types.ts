@@ -5,9 +5,11 @@ export type XpellImageMimeTypeV1 =
   | "image/png"
   | "image/webp";
 
+export type XpellVideoMimeTypeV1 = "video/mp4" | "video/quicktime";
+
 export type XpellFileMimeTypeV1 =
   | XpellImageMimeTypeV1
-  | "video/mp4"
+  | XpellVideoMimeTypeV1
   | "text/csv"
   | "application/csv"
   | "application/vnd.ms-excel"
