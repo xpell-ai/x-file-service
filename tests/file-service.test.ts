@@ -8,12 +8,14 @@ import { _x } from "@xpell/core";
 import express from "express";
 import {
   FILE_CLIENT_MODULE_ID,
+  FILE_CLIENT_SKILL,
   FileClientModule,
   createFileClientModule
 } from "../src/client/index.js";
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   FILE_SERVICE_MODULE_ID,
+  FILE_SERVICE_SKILL,
   FileServiceModule,
   XpellFileStore,
   createFileServiceUploadRouter,
@@ -22,6 +24,7 @@ import {
   type XpellMediaPolicy,
   type XpellFileRefV1
 } from "../src/server/index.js";
+import { FILE_SERVICE_VERSION, XPELL_FILE_REF_VERSION } from "../src/shared/index.js";
 
 const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x00]);
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -239,6 +242,14 @@ function uploadDescriptor(overrides: Record<string, unknown> = {}) {
     _expires_at: new Date(Date.now() + 60_000).toISOString(),
     ...overrides
   };
+}
+
+async function test_release_version_and_v1_protocol() {
+  const { version } = JSON.parse(await readFile("package.json", "utf8"));
+  assert.equal(FILE_SERVICE_VERSION, version);
+  assert.equal(FILE_SERVICE_SKILL._version, version);
+  assert.equal(FILE_CLIENT_SKILL._version, version);
+  assert.equal(XPELL_FILE_REF_VERSION, 1);
 }
 
 async function test_file_client_contract_and_registration() {
@@ -1319,12 +1330,16 @@ async function test_persistence_across_restart() {
   await withWorkFolder(async (work_folder) => {
     const first = await createReadyModule(work_folder);
     const file_ref = await storeImage(first);
+    const serialized_ref = JSON.stringify(file_ref);
+    const saved_ref = JSON.parse(serialized_ref);
+    assert.equal(saved_ref._type, "xpell-file-ref");
+    assert.equal(saved_ref._version, 1);
     const restarted = await createReadyModule(work_folder);
 
     const result = assertOk(await restarted._get_metadata({
       _module: "file-service",
       _op: "get-metadata",
-      _params: { _app_id: "pc-10", _env: "default", file_ref }
+      _params: { _app_id: "pc-10", _env: "default", file_ref: saved_ref }
     } as any));
     assert.deepEqual(result.file_ref, file_ref);
   });
@@ -1417,6 +1432,7 @@ async function test_runtime_registration_and_execute() {
 }
 
 async function run() {
+  await test_release_version_and_v1_protocol();
   await test_file_client_contract_and_registration();
   await test_file_client_upload_calls_create_upload_and_posts_multipart();
   await test_file_client_upload_supports_image_types_and_scopes();
