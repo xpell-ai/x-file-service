@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.0] — Unreleased candidate
+
+Starts the coordinated File Service version line at 2.1.0 and carries forward the reviewed bounded camera and media contract. Consumers using 0.1.0 or ^0.1 require an explicit upgrade to consume this release.
+
 ## [0.1.0] — 2026-11-13 (unreleased supporting candidate)
 
 - Prepare the existing canonical file-reference DTOs, server storage service and browser upload client as a supporting dependency of Xpell 2.0.8 Node/UI.
