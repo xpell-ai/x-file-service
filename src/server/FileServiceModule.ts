@@ -38,8 +38,7 @@ import {
   normalize_mime_type,
   normalize_scope,
   normalize_scope_context,
-  sanitize_filename,
-  validate_filename_for_mime
+  normalize_filename
 } from "./validation.js";
 
 export type FileServiceModuleOptions = XpellFileStoreOptions & {
@@ -148,7 +147,7 @@ export const FILE_SERVICE_OPS: Record<string, FileServiceOpMetadata> = {
         }
       }
     },
-    _errors: ["E_INVALID_PARAMS", "E_UPLOAD_AUTH_REQUIRED", "E_UNSUPPORTED_MIME_TYPE", "E_UNSUPPORTED_FILE_EXTENSION", "E_FILE_TOO_LARGE"],
+    _errors: ["E_INVALID_PARAMS", "E_UPLOAD_AUTH_REQUIRED", "E_UNSUPPORTED_MIME_TYPE", "E_INVALID_FILENAME", "E_UNSUPPORTED_FILE_EXTENSION", "E_FILE_TOO_LARGE"],
     _permissions: ["file_service:create_upload"],
     _examples: [
       {
@@ -496,9 +495,8 @@ export class FileServiceModule extends XModule {
 
       const context = this.readContext(params);
       const scope = normalize_scope(params._scope);
-      const filename = sanitize_filename(params._filename);
       const mime_type = normalize_mime_type(params._mime_type);
-      validate_filename_for_mime(filename, mime_type);
+      const filename = normalize_filename(params._filename, mime_type);
       const size_bytes = this.readSizeBytes(params._size_bytes);
       const max_size_bytes = this.getUploadLimit(context, mime_type);
       if (size_bytes > max_size_bytes) {
