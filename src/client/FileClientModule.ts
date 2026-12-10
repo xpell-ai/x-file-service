@@ -9,6 +9,7 @@ import {
   type XpellSkillCommand
 } from "@xpell/core";
 import {
+  FILE_SERVICE_ERROR_CODES,
   FILE_SERVICE_MODULE_ID,
   FILE_SERVICE_PACKAGE_NAME,
   FILE_SERVICE_VERSION,
@@ -202,6 +203,28 @@ class FileClientError extends XError {
   }
 }
 
+const upload_error_codes = new Set<string>([
+  ...FILE_SERVICE_ERROR_CODES,
+  "E_WH_UNAUTHORIZED", "E_WH_FORBIDDEN", "E_TIMEOUT", "E_WORMHOLE_NOT_READY", "E_WORMHOLE_CLOSED"
+]);
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
+}
+
+function safe_upload_error(error: unknown) {
+  const envelope = record(error);
+  const response = record(envelope?._error) ?? envelope;
+  const payload = record(response?._result) ?? response;
+  const code = payload?._code;
+  const max_size_bytes = (record(payload?._meta) ?? record(payload?._details))?._max_size_bytes;
+  return {
+    _code: typeof code === "string" && upload_error_codes.has(code) ? code : "E_INTERNAL",
+    ...(typeof max_size_bytes === "number" && Number.isSafeInteger(max_size_bytes) && max_size_bytes > 0
+      ? { _meta: { _max_size_bytes: max_size_bytes } } : {})
+  };
+}
+
 export class FileClientModule extends XModule {
   static _name = FILE_CLIENT_MODULE_ID;
   static _ops = FILE_CLIENT_OPS;
@@ -343,16 +366,14 @@ export class FileClientModule extends XModule {
 
       return new XResponseOK(result).toXData();
     } catch (error) {
-      const normalized = this.normalizeError(error);
+      const normalized = error instanceof FileClientError ? error : new FileClientError("E_INTERNAL", "File upload failed");
       this.setStatus("failed", {
         _error: {
           _code: normalized._code,
-          _message: normalized._message
+          _message: normalized.message
         }
       });
-      return new XResponseError(
-        new FileClientError(normalized._code, normalized._message, normalized._meta)
-      ).toXData();
+      return new XResponseError(normalized).toXData();
     }
   }
 
@@ -379,9 +400,8 @@ export class FileClientModule extends XModule {
         }
       });
     } catch (error) {
-      const normalized = this.normalizeError(error);
-      throw new FileClientError("E_FILE_CLIENT_CREATE_UPLOAD_FAILED", normalized._message, {
-        _server_error: normalized
+      throw new FileClientError("E_FILE_CLIENT_CREATE_UPLOAD_FAILED", "Could not create upload slot", {
+        _stage: "slot", _server_error: safe_upload_error(error)
       });
     }
 
@@ -393,7 +413,7 @@ export class FileClientModule extends XModule {
 
   private async postMultipart(upload: XpellFileUploadSlotV1, file: XpellBrowserFileLike): Promise<XpellFileRefV1> {
     const form = new FormData();
-    form.append(upload._field, file as unknown as Blob, file.name);
+    form.append(upload._field, file as unknown as Blob, upload._filename);
 
     let response: Awaited<ReturnType<FileClientFetch>>;
     try {
@@ -407,34 +427,25 @@ export class FileClientModule extends XModule {
         credentials: "same-origin"
       });
     } catch (error) {
-      const normalized = this.normalizeError(error);
-      throw new FileClientError("E_FILE_CLIENT_NETWORK_FAILED", normalized._message, {
-        _cause: normalized
+      const timeout = record(error)?.name === "TimeoutError";
+      throw new FileClientError("E_FILE_CLIENT_NETWORK_FAILED", "Upload connection failed", {
+        _stage: "multipart", ...(timeout ? { _server_error: { _code: "E_TIMEOUT" } } : {})
       });
     }
 
     let body: unknown;
     try {
       body = await response.json();
-    } catch (error) {
-      const fallback = typeof response.text === "function" ? await response.text().catch(() => "") : "";
+    } catch {
       throw new FileClientError("E_FILE_CLIENT_MALFORMED_RESPONSE", "Upload response was not valid JSON", {
-        _status: response.status,
-        _response_text: fallback,
-        _cause: this.normalizeError(error)
+        _stage: "multipart", _status: response.status
       });
     }
 
     if (!response.ok || (body as any)?._ok !== true) {
-      const server_error = (body as any)?._result ?? body;
-      throw new FileClientError(
-        "E_FILE_CLIENT_MULTIPART_FAILED",
-        this.messageFromUnknown(server_error, "Multipart upload failed"),
-        {
-          _status: response.status,
-          _server_error: server_error
-        }
-      );
+      throw new FileClientError("E_FILE_CLIENT_MULTIPART_FAILED", "Multipart upload failed", {
+        _stage: "multipart", _status: response.status, _server_error: safe_upload_error(body)
+      });
     }
 
     const file_ref = (body as any)?._result?.file_ref;
@@ -466,7 +477,7 @@ export class FileClientModule extends XModule {
     }
     const candidate = file as Partial<XpellBrowserFileLike>;
     if (typeof candidate.name !== "string" || !candidate.name.trim()) {
-      throw new FileClientError("E_FILE_CLIENT_INVALID_FILE", "File name is required");
+      throw new FileClientError("E_INVALID_FILENAME", "File name is required");
     }
     if (typeof (file as any).arrayBuffer !== "function") {
       throw new FileClientError("E_FILE_CLIENT_INVALID_FILE", "A browser File or Blob-compatible object is required");
@@ -525,11 +536,9 @@ export class FileClientModule extends XModule {
     if (value && typeof value === "object" && "_ok" in value) {
       const response = value as any;
       if (response._ok === false) {
-        throw new FileClientError(
-          "E_FILE_CLIENT_CREATE_UPLOAD_FAILED",
-          this.messageFromUnknown(response._result, "create-upload failed"),
-          { _server_error: response._result }
-        );
+        throw new FileClientError("E_FILE_CLIENT_CREATE_UPLOAD_FAILED", "Could not create upload slot", {
+          _stage: "slot", _server_error: safe_upload_error(response)
+        });
       }
       if (response._ok === true) return response._result;
     }
@@ -547,6 +556,7 @@ export class FileClientModule extends XModule {
       upload._version !== 1 ||
       typeof upload._upload_id !== "string" ||
       typeof upload._url !== "string" ||
+      typeof upload._filename !== "string" || !upload._filename ||
       upload._method !== "POST" ||
       upload._field !== "file" ||
       typeof token !== "string" ||
@@ -579,33 +589,6 @@ export class FileClientModule extends XModule {
     ) {
       throw new FileClientError("E_FILE_CLIENT_MALFORMED_RESPONSE", "Malformed xpell-file-ref response");
     }
-  }
-
-  private normalizeError(error: unknown): { _code: string; _message: string; _meta: Record<string, unknown> } {
-    const code =
-      typeof (error as any)?._code === "string" ? (error as any)._code :
-        typeof (error as any)?._error?._code === "string" ? (error as any)._error._code :
-          typeof (error as any)?._result?._code === "string" ? (error as any)._result._code :
-            "E_INTERNAL";
-    return {
-      _code: code,
-      _message: this.messageFromUnknown(error, "File upload failed"),
-      _meta: typeof (error as any)?._meta === "object" && (error as any)._meta !== null
-        ? (error as any)._meta
-        : {}
-    };
-  }
-
-  private messageFromUnknown(value: unknown, fallback: string): string {
-    if (value instanceof Error && value.message) return value.message;
-    if (typeof value === "string" && value.trim()) return value.trim();
-    for (const key of ["_message", "message"]) {
-      const message = (value as any)?.[key];
-      if (typeof message === "string" && message.trim()) return message.trim();
-    }
-    const nested = (value as any)?._error ?? (value as any)?._result;
-    if (nested && nested !== value) return this.messageFromUnknown(nested, fallback);
-    return fallback;
   }
 
   private setStatus(state: FileClientUploadState, patch: Partial<FileClientUploadStatus> = {}) {

@@ -316,7 +316,8 @@ async function test_file_client_upload_calls_create_upload_and_posts_multipart()
       };
     }
   });
-  const handle = client.registerFile(makeBrowserFile(JPEG_BYTES, "yogurt.jpg", "image/jpeg"));
+  const original_name = "long original yogurt.jpg";
+  const handle = client.registerFile(makeBrowserFile(JPEG_BYTES, original_name, "image/jpeg"));
   const result = assertOk(await client._upload({
     _module: "file-client",
     _op: "upload",
@@ -338,7 +339,7 @@ async function test_file_client_upload_calls_create_upload_and_posts_multipart()
       _app_id: "pc-10",
       _env: "default",
       _scope: "temp",
-      _filename: "yogurt.jpg",
+      _filename: original_name,
       _mime_type: "image/jpeg",
       _size_bytes: JPEG_BYTES.length
     }
@@ -1431,12 +1432,123 @@ async function test_runtime_registration_and_execute() {
   });
 }
 
+async function test_file_client_preserves_safe_transport_failures() {
+  const secret = "synthetic-private-upload-detail";
+  const input = {
+    _app_id: "pc-10", _env: "default", _scope: "temp" as const,
+    _file: makeBrowserFile(JPEG_BYTES, "yogurt.jpg", "image/jpeg")
+  };
+  const nested = createFileClientModule({
+    _send_xcmd: async () => {
+      throw { _transport: { token: secret }, _error: { _ok: false, _result: {
+        _code: "E_FILE_TOO_LARGE", message: secret,
+        _meta: { _max_size_bytes: 524288, _token: secret }
+      } } };
+    },
+    _fetch: async () => assert.fail("A rejected slot must not send a multipart request")
+  });
+  const slot_failure = await nested.uploadFile(input);
+  assertErr(slot_failure, "E_FILE_CLIENT_CREATE_UPLOAD_FAILED");
+  assert.deepEqual(slot_failure._result._meta, { _stage: "slot",
+    _server_error: { _code: "E_FILE_TOO_LARGE", _meta: { _max_size_bytes: 524288 } } });
+  assert.ok(!JSON.stringify(slot_failure).includes(secret));
+
+  for (const [code, expected] of [
+    ["E_INVALID_FILENAME", "E_INVALID_FILENAME"], ["E_WH_FORBIDDEN", "E_WH_FORBIDDEN"], ["E_TIMEOUT", "E_TIMEOUT"], [secret, "E_INTERNAL"]
+  ]) {
+    const failing = createFileClientModule({
+      _send_xcmd: async () => { throw { _error: { _code: code, message: secret } }; }
+    });
+    const failure = await failing.uploadFile(input);
+    assert.equal(failure._result._meta._server_error._code, expected);
+    assert.ok(!JSON.stringify(failure).includes(secret));
+  }
+
+  const proxy = createFileClientModule({
+    _send_xcmd: async () => ({ upload: uploadDescriptor() }),
+    _fetch: async () => new Response(secret, { status: 413, headers: { "Content-Type": "text/html" } })
+  });
+  const failure = await proxy.uploadFile(input);
+  assertErr(failure, "E_FILE_CLIENT_MALFORMED_RESPONSE");
+  assert.deepEqual(failure._result._meta, { _stage: "multipart", _status: 413 });
+  assert.ok(!JSON.stringify(failure).includes(secret));
+
+  const http = createFileClientModule({
+    _send_xcmd: async () => ({ upload: uploadDescriptor() }),
+    _fetch: async () => new Response(JSON.stringify({
+      _ok: false, _result: { _code: "E_UPLOAD_TOKEN_INVALID", _message: secret, _details: { _token: secret } }
+    }), { status: 401 })
+  });
+  const unauthorized = await http.uploadFile(input);
+  assertErr(unauthorized, "E_FILE_CLIENT_MULTIPART_FAILED");
+  assert.deepEqual(unauthorized._result._meta, { _stage: "multipart", _status: 401,
+    _server_error: { _code: "E_UPLOAD_TOKEN_INVALID" } });
+  assert.ok(!JSON.stringify(unauthorized).includes(secret));
+
+  const fetch_failure = createFileClientModule({
+    _send_xcmd: async () => ({ upload: uploadDescriptor() }),
+    _fetch: async () => { throw new DOMException(secret, "TimeoutError"); }
+  });
+  const timeout = await fetch_failure.uploadFile(input);
+  assertErr(timeout, "E_FILE_CLIENT_NETWORK_FAILED");
+  assert.deepEqual(timeout._result._meta, { _stage: "multipart", _server_error: { _code: "E_TIMEOUT" } });
+  assert.ok(!JSON.stringify(timeout).includes(secret));
+}
+
+async function test_filename_normalization_and_identity() {
+  await withWorkFolder(async (work_folder) => {
+    const module = await createReadyModule(work_folder);
+    await withUploadServer(module, async (origin) => {
+      const names = [
+        ["a".repeat(155) + ".JPEG", "a".repeat(155) + ".JPEG"],
+        ["a".repeat(156) + ".JPEG", "a".repeat(155) + ".JPEG"],
+        ["א".repeat(88) + "🍋".repeat(60) + ".jpeg", "_".repeat(155) + ".jpeg"],
+        ["C:\\fakepath\\folder\\report.final .JPG", "report.final .JPG"],
+      ];
+      const seen = new Set<string>();
+      for (const [name, expected] of names) {
+        const bytes = Buffer.concat([JPEG_BYTES, Buffer.from([seen.size])]);
+        const upload = assertOk(await module._create_upload(uploadCommand(createUploadParams({
+          _filename: name, _size_bytes: bytes.length
+        })))).upload;
+        assert.equal(upload._filename, expected);
+        assert.ok(Buffer.byteLength(upload._filename, "utf8") <= 160);
+        const multipart = createMultipartBody({ filename: name, bytes });
+        const response = await postMultipart({ url: origin + upload._url,
+          token: upload._headers["X-Xpell-Upload-Token"], body: multipart.body, content_type: multipart.content_type });
+        assert.equal(response.status, 201, JSON.stringify(response.json));
+        const ref = assertOk(response.json).file_ref;
+        assert.equal(ref._filename, expected);
+        assert.equal(ref._version, 1);
+        assert.equal(ref._mime_type, "image/jpeg");
+        assert.ok(!seen.has(ref._id));
+        seen.add(ref._id);
+        const resolved = await module.resolveTrusted(ref, { _app_id: "pc-10", _env: "default" });
+        assert.deepEqual(await readFile(resolved._absolute_path), bytes);
+        const trusted = await storeImage(module, { _filename: name, _bytes: bytes });
+        assert.equal(trusted._filename, expected);
+        const metadata = assertOk(await module._get_metadata({
+          _module: "file-service", _op: "get-metadata",
+          _params: { _app_id: "pc-10", _env: "default", file_ref: trusted }
+        } as any));
+        assert.equal(metadata.file_ref._filename, expected);
+      }
+    });
+    for (const [name, code] of [["", "E_INVALID_FILENAME"], ["../..", "E_INVALID_FILENAME"],
+      [undefined, "E_INVALID_FILENAME"], ["nosuffix", "E_UNSUPPORTED_FILE_EXTENSION"],
+      ["name.jpg.png", "E_UNSUPPORTED_FILE_EXTENSION"], ["a".repeat(160) + ".png", "E_UNSUPPORTED_FILE_EXTENSION"]] as const) {
+      assertErr(await module._create_upload(uploadCommand(createUploadParams({ _filename: name }))), code);
+    }
+  });
+}
+
 async function run() {
   await test_release_version_and_v1_protocol();
   await test_file_client_contract_and_registration();
   await test_file_client_upload_calls_create_upload_and_posts_multipart();
   await test_file_client_upload_supports_image_types_and_scopes();
   await test_file_client_failure_modes();
+  await test_file_client_preserves_safe_transport_failures();
   await test_file_client_end_to_end_upload_proof();
   await test_contract_and_capabilities();
   await test_create_upload_requires_auth();
@@ -1447,6 +1559,7 @@ async function run() {
   await test_http_multipart_upload_csv_and_pdf_success();
   await test_upload_rejects_unsafe_file_types_and_mismatches();
   await test_upload_sanitizes_path_traversal_filename();
+  await test_filename_normalization_and_identity();
   await test_http_multipart_upload_rejects_missing_or_wrong_token();
   await test_http_multipart_upload_rejects_invalid_multipart();
   await test_http_multipart_upload_rejects_mime_and_size_mismatch();

@@ -55,12 +55,24 @@ export function encode_scope_segment(value: string): string {
   return Buffer.from(value, "utf8").toString("base64url");
 }
 
-export function sanitize_filename(value: unknown): string {
-  const raw = typeof value === "string" ? value : "file";
-  const without_separators = raw.replaceAll("\\", "/");
-  const base = path.basename(without_separators).normalize("NFKC").replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  const safe = base.replace(/[^a-zA-Z0-9._ -]/g, "_").replace(/\s+/g, " ").slice(0, 160).trim();
-  return safe || "file";
+const MAX_FILENAME_BYTES = 160;
+
+export function normalize_filename(value: unknown, mime_type: XpellFileMimeTypeV1): string {
+  const base = typeof value === "string"
+    ? path.posix.basename(value.replaceAll("\\", "/")).normalize("NFKC").replace(/[\u0000-\u001f\u007f]/g, "").trim()
+    : "";
+  const extension = path.posix.extname(base);
+  if (!base || base === "." || base === "..") {
+    throw new FileServiceError("E_INVALID_FILENAME", "A valid filename is required");
+  }
+  if (!allowed_extensions_for_mime(mime_type).includes(extension.toLowerCase())) {
+    throw new FileServiceError("E_UNSUPPORTED_FILE_EXTENSION", "File extension does not match declared MIME type");
+  }
+
+  // The canonical stem is ASCII, so slicing it also bounds the UTF-8 byte length.
+  const stem = base.slice(0, -extension.length).replace(/[^a-zA-Z0-9._ -]/g, "_").replace(/ +/g, " ")
+    .slice(0, MAX_FILENAME_BYTES - extension.length);
+  return stem + extension;
 }
 
 export function assert_file_id(id: unknown): string {
@@ -87,18 +99,6 @@ export function allowed_extensions_for_mime(mime_type: XpellFileMimeTypeV1): str
   if (mime_type === "application/pdf") return [".pdf"];
   if (mime_type === "text/csv" || mime_type === "application/csv" || mime_type === "application/vnd.ms-excel") return [".csv"];
   return [];
-}
-
-export function validate_filename_for_mime(filename: string, mime_type: XpellFileMimeTypeV1): void {
-  const ext = path.extname(filename).toLowerCase();
-  const allowed = allowed_extensions_for_mime(mime_type);
-  if (!allowed.includes(ext)) {
-    throw new FileServiceError("E_UNSUPPORTED_FILE_EXTENSION", "File extension does not match declared MIME type", {
-      _filename: filename,
-      _mime_type: mime_type,
-      _allowed_extensions: allowed
-    });
-  }
 }
 
 export function validate_file_bytes(bytes: Buffer, mime_type: XpellFileMimeTypeV1, max_bytes = DEFAULT_MAX_IMAGE_BYTES): void {
@@ -258,9 +258,8 @@ export function assert_file_ref(value: unknown): XpellFileRefV1 {
   const scope = normalize_scope(raw._scope);
   const context = normalize_scope_context({ _app_id: raw._app_id, _env: raw._env });
   const id = assert_file_id(raw._id);
-  const filename = sanitize_filename(raw._filename);
   const mime_type = normalize_mime_type(raw._mime_type);
-  validate_filename_for_mime(filename, mime_type);
+  const filename = normalize_filename(raw._filename, mime_type);
 
   if (typeof raw._size_bytes !== "number" || !Number.isSafeInteger(raw._size_bytes) || raw._size_bytes < 0) {
     throw new FileServiceError("E_UNSUPPORTED_FILE_REF", "Invalid file ref size", {

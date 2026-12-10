@@ -30,9 +30,8 @@ import {
   normalize_scope,
   normalize_scope_context,
   normalize_scope_segment,
-  sanitize_filename,
   validate_file_bytes,
-  validate_filename_for_mime
+  normalize_filename
 } from "./validation.js";
 
 export type XpellFileStoreOptions = {
@@ -227,9 +226,8 @@ export class XpellFileStore {
     this.assertReady();
     const scope = normalize_scope(input._scope);
     const context = normalize_scope_context(input);
-    const filename = sanitize_filename(input._filename);
     const mime_type = normalize_mime_type(input._mime_type);
-    validate_filename_for_mime(filename, mime_type);
+    const filename = normalize_filename(input._filename, mime_type);
     this.validateUploadBytes(context, mime_type, input._bytes);
 
     const file_id = this.generateFileId();
